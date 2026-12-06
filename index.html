@@ -1,0 +1,428 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="theme-color" content="#0b0d10">
+<title>Audio Relay</title>
+<style>
+  :root { --bg:#0b0d10; --card:#151920; --line:#252b35; --text:#e8ecf2; --dim:#8a94a6; --accent:#4ade80; --warn:#fbbf24; --bad:#f87171; }
+  * { box-sizing:border-box; }
+  html,body { margin:0; height:100%; background:var(--bg); color:var(--text); font:16px/1.45 system-ui,-apple-system,Segoe UI,Roboto,sans-serif; }
+  main { max-width:520px; margin:0 auto; padding:28px 20px 40px; }
+  h1 { font-size:22px; margin:0 0 4px; letter-spacing:-.01em; }
+  .sub { color:var(--dim); font-size:14px; margin:0 0 24px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:14px; padding:18px; margin-bottom:14px; }
+  .roles { display:grid; gap:12px; }
+  button { font:inherit; border:0; border-radius:12px; padding:16px 18px; width:100%; cursor:pointer; background:#222833; color:var(--text); text-align:left; }
+  button:hover { background:#2a313d; }
+  button.primary { background:var(--accent); color:#06210f; font-weight:650; text-align:center; font-size:18px; }
+  button.primary:hover { filter:brightness(1.05); }
+  button.ghost { background:transparent; border:1px solid var(--line); text-align:center; padding:12px; color:var(--dim); }
+  button b { display:block; font-size:17px; }
+  button span { color:var(--dim); font-size:14px; }
+  .status { display:flex; align-items:center; gap:10px; font-size:18px; font-weight:600; }
+  .dot { width:12px; height:12px; border-radius:50%; background:var(--dim); flex:none; }
+  .dot.ok { background:var(--accent); box-shadow:0 0 10px var(--accent); }
+  .dot.wait { background:var(--warn); }
+  .dot.bad { background:var(--bad); }
+  .detail { color:var(--dim); font-size:14px; margin-top:6px; min-height:1.4em; }
+  .meter { height:8px; background:#0e1116; border-radius:6px; overflow:hidden; margin-top:14px; }
+  .meter i { display:block; height:100%; width:0; background:var(--accent); transition:width .08s; }
+  label.chk { display:flex; gap:10px; align-items:flex-start; color:var(--dim); font-size:14px; margin:12px 0 0; cursor:pointer; }
+  label.chk input { margin-top:3px; }
+  ol { margin:8px 0 0; padding-left:20px; color:var(--dim); font-size:14px; }
+  ol li { margin:4px 0; }
+  code { background:#0e1116; padding:1px 6px; border-radius:6px; color:var(--text); }
+  #qr { display:flex; gap:14px; align-items:center; }
+  #qr .box { background:#fff; padding:8px; border-radius:8px; line-height:0; }
+  #qr p { margin:0; color:var(--dim); font-size:13px; word-break:break-all; }
+  .row { display:flex; gap:10px; margin-top:12px; }
+  .hidden { display:none !important; }
+  #pocket { position:fixed; inset:0; background:#000; z-index:50; display:flex; align-items:flex-end; justify-content:center; padding-bottom:40px; color:#333; font-size:13px; user-select:none; -webkit-user-select:none; touch-action:none; }
+  .room { color:var(--dim); font-size:13px; margin-top:20px; text-align:center; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Audio Relay</h1>
+  <p class="sub">Send audio from your computer to your phone.</p>
+
+  <!-- Role picker -->
+  <section id="pick" class="roles">
+    <button id="pickSend"><b>💻 Send audio from this computer</b><span>Share a browser tab's sound (YouTube, etc.)</span></button>
+    <button id="pickListen"><b>🎧 Listen on this phone</b><span>Plays through your AirPods or speaker</span></button>
+  </section>
+
+  <!-- Sender -->
+  <section id="send" class="hidden">
+    <div class="card">
+      <div class="status"><span class="dot" id="sDot"></span><span id="sStatus">Not sharing</span></div>
+      <div class="detail" id="sDetail">Click start, pick the tab, and make sure “Share tab audio” is on.</div>
+      <div class="meter"><i id="sMeter"></i></div>
+      <label class="chk"><input type="checkbox" id="muteLocal" checked> Mute the tab on this computer while sharing (audio only plays on your phone)</label>
+      <div class="row">
+        <button class="primary" id="startBtn">Start sharing audio</button>
+      </div>
+      <div class="row"><button class="ghost hidden" id="stopBtn">Stop</button></div>
+    </div>
+    <div class="card">
+      <div id="qr"><div class="box" id="qrBox"></div><p>Scan with your phone’s camera, or open this link on it:<br><span id="qrLink"></span></p></div>
+    </div>
+    <div class="card">
+      <ol>
+        <li>In the Chrome picker, choose the <b>Chrome Tab</b> playing your video.</li>
+        <li>Leave <b>Share tab audio</b> switched on, then click Share.</li>
+        <li>On your phone, open the same link and tap <b>Listen</b>.</li>
+      </ol>
+    </div>
+  </section>
+
+  <!-- Receiver -->
+  <section id="listen" class="hidden">
+    <div class="card">
+      <div class="status"><span class="dot" id="rDot"></span><span id="rStatus">Tap Listen to start</span></div>
+      <div class="detail" id="rDetail"></div>
+      <div class="row"><button class="primary" id="listenBtn">Listen</button></div>
+      <div class="row"><button class="primary hidden" id="tapPlay">▶ Play</button></div>
+      <label class="chk"><input type="checkbox" id="wake" checked> Keep screen awake (you can still lock it with the side button)</label>
+      <div class="row"><button class="ghost" id="pocketBtn">Pocket mode (black screen, hold 2s to exit)</button></div>
+    </div>
+    <div class="card">
+      <ol>
+        <li>Try locking your phone. If the audio stops, unlock it and use Pocket mode instead.</li>
+        <li>If you walk out of range, it reconnects by itself when you come back.</li>
+      </ol>
+    </div>
+  </section>
+
+  <p class="room">Room: <code id="roomCode"></code> · <a href="#" id="switchRole" style="color:var(--dim)">switch role</a></p>
+</main>
+
+<div id="pocket" class="hidden">Hold anywhere for 2 seconds to exit</div>
+<audio id="player" playsinline autoplay></audio>
+
+<script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/qrcode-generator@1.4.4/qrcode.min.js"></script>
+<script>
+(() => {
+  const $ = (id) => document.getElementById(id);
+  const params = new URLSearchParams(location.search);
+
+  // ---- Room: shared code that pairs the two devices ----
+  let room = (params.get('room') || '').toLowerCase().replace(/[^a-z0-9-]/g, '');
+  if (!room) {
+    try { room = localStorage.getItem('relay-room') || ''; } catch (e) {}
+    if (!room) room = Math.random().toString(36).slice(2, 8);
+  }
+  try { localStorage.setItem('relay-room', room); } catch (e) {}
+  const SENDER_ID = 'smyze-relay-' + room + '-tx';
+  $('roomCode').textContent = room;
+
+  function setUrl(role) {
+    const u = new URL(location.href);
+    u.searchParams.set('room', room);
+    if (role) u.searchParams.set('role', role); else u.searchParams.delete('role');
+    history.replaceState(null, '', u);
+  }
+  function listenLink() {
+    const u = new URL(location.origin + location.pathname);
+    u.searchParams.set('room', room);
+    u.searchParams.set('role', 'listen');
+    return u.toString();
+  }
+
+  // ---- Opus: stereo + higher bitrate (default is mono ~32kbps) ----
+  function boostOpus(sdp) {
+    const m = sdp.match(/a=rtpmap:(\d+) opus\/48000\/2/i);
+    if (!m) return sdp;
+    const pt = m[1];
+    const re = new RegExp('a=fmtp:' + pt + ' ([^\\r\\n]*)');
+    const extra = ['stereo=1', 'sprop-stereo=1', 'maxaveragebitrate=128000'];
+    if (re.test(sdp)) return sdp.replace(re, (line, p) => {
+      const parts = p.split(';').map(s => s.trim()).filter(s => s && !/^(stereo|sprop-stereo|maxaveragebitrate)=/.test(s));
+      return 'a=fmtp:' + pt + ' ' + parts.concat(extra).join(';');
+    });
+    return sdp.replace(m[0], m[0] + '\r\na=fmtp:' + pt + ' ' + extra.join(';'));
+  }
+
+  function show(role) {
+    $('pick').classList.toggle('hidden', !!role);
+    $('send').classList.toggle('hidden', role !== 'send');
+    $('listen').classList.toggle('hidden', role !== 'listen');
+    setUrl(role);
+    if (role === 'send') initSender();
+  }
+  $('pickSend').onclick = () => show('send');
+  $('pickListen').onclick = () => show('listen');
+  $('switchRole').onclick = (e) => { e.preventDefault(); location.href = location.pathname + '?room=' + room; };
+
+  // =================== SENDER ===================
+  let sPeer = null, capture = null, audioStream = null, calls = new Map(), meterRAF = 0, senderInit = false;
+
+  function sState(cls, text, detail) {
+    $('sDot').className = 'dot ' + (cls || '');
+    $('sStatus').textContent = text;
+    if (detail !== undefined) $('sDetail').textContent = detail;
+  }
+  function listenerCount() {
+    let n = 0; calls.forEach(c => { if (c.open !== false) n++; }); return n;
+  }
+  function refreshSenderStatus() {
+    if (!audioStream) return;
+    const n = listenerCount();
+    if (n > 0) sState('ok', 'Streaming to ' + n + ' device' + (n > 1 ? 's' : ''), 'Keep this tab open. Play your video in the shared tab.');
+    else sState('wait', 'Sharing, waiting for your phone', 'Open the link on your phone and tap Listen.');
+  }
+
+  function initSender() {
+    if (senderInit) return; senderInit = true;
+    const link = listenLink();
+    $('qrLink').textContent = link;
+    try {
+      const qr = qrcode(0, 'M'); qr.addData(link); qr.make();
+      $('qrBox').innerHTML = qr.createSvgTag({ cellSize: 3, margin: 0 });
+    } catch (e) { $('qrBox').classList.add('hidden'); }
+  }
+
+  function callListener(peerId) {
+    if (!audioStream || !sPeer) return;
+    const old = calls.get(peerId); if (old) { try { old.close(); } catch (e) {} }
+    const call = sPeer.call(peerId, audioStream, { sdpTransform: boostOpus });
+    if (!call) return;
+    calls.set(peerId, call);
+    call.on('close', () => { if (calls.get(peerId) === call) calls.delete(peerId); refreshSenderStatus(); });
+    call.on('error', () => { if (calls.get(peerId) === call) calls.delete(peerId); refreshSenderStatus(); });
+    const pc = call.peerConnection;
+    if (pc) pc.addEventListener('connectionstatechange', () => {
+      if (pc.connectionState === 'failed' || pc.connectionState === 'closed') { calls.delete(peerId); }
+      refreshSenderStatus();
+    });
+    refreshSenderStatus();
+  }
+
+  function startPeer() {
+    return new Promise((resolve) => {
+      if (sPeer && !sPeer.destroyed) return resolve();
+      sPeer = new Peer(SENDER_ID, { debug: 1 });
+      sPeer.on('open', () => resolve());
+      sPeer.on('connection', (conn) => {
+        conn.on('open', () => callListener(conn.peer));
+      });
+      sPeer.on('disconnected', () => { setTimeout(() => { if (sPeer && !sPeer.destroyed) sPeer.reconnect(); }, 1500); });
+      sPeer.on('error', (err) => {
+        if (err.type === 'unavailable-id') {
+          sState('bad', 'Room busy', 'This room is already sending from another tab or device. Close it, wait ~30s, and try again.');
+          stopSharing(true);
+        } else if (err.type === 'network' || err.type === 'server-error' || err.type === 'socket-error') {
+          sState('wait', 'Reconnecting…', 'Lost the connection to the pairing server, retrying.');
+        }
+        resolve();
+      });
+    });
+  }
+
+  async function startSharing() {
+    try {
+      capture = await navigator.mediaDevices.getDisplayMedia({
+        video: { frameRate: 1, width: 320, height: 180 },
+        audio: {
+          echoCancellation: false, noiseSuppression: false, autoGainControl: false,
+          suppressLocalAudioPlayback: $('muteLocal').checked,
+        },
+        preferCurrentTab: false, selfBrowserSurface: 'exclude', surfaceSwitching: 'include',
+        systemAudio: 'include', monitorTypeSurfaces: 'include',
+      });
+    } catch (e) {
+      sState('bad', 'Sharing cancelled', 'Click Start and pick a tab to share.');
+      return;
+    }
+    const a = capture.getAudioTracks()[0];
+    if (!a) {
+      capture.getTracks().forEach(t => t.stop()); capture = null;
+      sState('bad', 'No audio in that share', 'Pick a Chrome Tab and keep “Share tab audio” switched on.');
+      return;
+    }
+    try { a.contentHint = 'music'; } catch (e) {}
+    audioStream = new MediaStream([a]);
+    a.addEventListener('ended', () => stopSharing());
+    capture.getVideoTracks().forEach(v => v.addEventListener('ended', () => stopSharing()));
+    startMeter(audioStream);
+    $('startBtn').classList.add('hidden'); $('stopBtn').classList.remove('hidden');
+    sState('wait', 'Connecting…', '');
+    await startPeer();
+    refreshSenderStatus();
+  }
+
+  function stopSharing(keepStatus) {
+    calls.forEach(c => { try { c.close(); } catch (e) {} }); calls.clear();
+    if (capture) capture.getTracks().forEach(t => t.stop());
+    capture = null; audioStream = null;
+    if (sPeer) { try { sPeer.destroy(); } catch (e) {} sPeer = null; }
+    cancelAnimationFrame(meterRAF); $('sMeter').style.width = '0';
+    $('startBtn').classList.remove('hidden'); $('stopBtn').classList.add('hidden');
+    if (!keepStatus) sState('', 'Not sharing', 'Click start, pick the tab, and make sure “Share tab audio” is on.');
+  }
+
+  function startMeter(stream) {
+    try {
+      const ctx = new (window.AudioContext || window.webkitAudioContext)();
+      const src = ctx.createMediaStreamSource(stream);
+      const an = ctx.createAnalyser(); an.fftSize = 512; src.connect(an);
+      const buf = new Uint8Array(an.fftSize);
+      const tick = () => {
+        an.getByteTimeDomainData(buf);
+        let peak = 0; for (let i = 0; i < buf.length; i++) peak = Math.max(peak, Math.abs(buf[i] - 128));
+        $('sMeter').style.width = Math.min(100, peak / 128 * 160) + '%';
+        meterRAF = requestAnimationFrame(tick);
+      };
+      tick();
+    } catch (e) {}
+  }
+
+  $('startBtn').onclick = startSharing;
+  $('stopBtn').onclick = () => stopSharing();
+  window.addEventListener('beforeunload', () => { if (sPeer) sPeer.destroy(); });
+
+  // =================== RECEIVER ===================
+  const player = $('player');
+  let rPeer = null, conn = null, rCall = null, retryTimer = 0, healthTimer = 0, listening = false, lastAudioAt = 0, wakeLock = null;
+
+  function rState(cls, text, detail) {
+    $('rDot').className = 'dot ' + (cls || '');
+    $('rStatus').textContent = text;
+    $('rDetail').textContent = detail || '';
+  }
+
+  function scheduleRetry(ms) {
+    clearTimeout(retryTimer);
+    retryTimer = setTimeout(connectToSender, ms);
+  }
+
+  function connectToSender() {
+    if (!listening) return;
+    if (!rPeer || rPeer.destroyed) return makeReceiverPeer();
+    if (rPeer.disconnected) { try { rPeer.reconnect(); } catch (e) {} return scheduleRetry(2000); }
+    const old = conn; conn = null;
+    if (old) { try { old.close(); } catch (e) {} }
+    const c = rPeer.connect(SENDER_ID, { reliable: true });
+    conn = c;
+    c.on('close', () => { if (conn === c && !isPlaying()) scheduleRetry(2000); });
+    c.on('error', () => { if (conn === c) scheduleRetry(3000); });
+    // If the sender never answers, try again.
+    scheduleRetry(8000);
+  }
+
+  function isPlaying() {
+    const pc = rCall && rCall.peerConnection;
+    return !!(pc && (pc.iceConnectionState === 'connected' || pc.iceConnectionState === 'completed'));
+  }
+
+  function makeReceiverPeer() {
+    rPeer = new Peer({ debug: 1 });
+    rPeer.on('open', () => { rState('wait', 'Looking for your computer…', 'Make sure the computer is sharing in the same room.'); connectToSender(); });
+    rPeer.on('call', (call) => {
+      if (rCall && rCall !== call) { try { rCall.close(); } catch (e) {} }
+      rCall = call;
+      call.answer(undefined, { sdpTransform: boostOpus });
+      call.on('stream', (stream) => {
+        clearTimeout(retryTimer);
+        player.removeAttribute('src');
+        player.loop = false;
+        player.srcObject = stream;
+        rState('ok', 'Playing', 'Audio is coming from your computer.');
+        player.play().then(() => $('tapPlay').classList.add('hidden')).catch(() => {
+          $('tapPlay').classList.remove('hidden');
+          rState('wait', 'Tap Play to hear it', 'Your phone needs one more tap to allow sound.');
+        });
+        setMediaSession();
+      });
+      call.on('close', () => { if (rCall === call) { rCall = null; rState('wait', 'Reconnecting…', 'The stream stopped. Trying again.'); scheduleRetry(1500); } });
+      const pc = call.peerConnection;
+      if (pc) pc.addEventListener('iceconnectionstatechange', () => {
+        const s = pc.iceConnectionState;
+        if (s === 'connected' || s === 'completed') { clearTimeout(retryTimer); rState('ok', 'Playing', 'Audio is coming from your computer.'); }
+        else if (s === 'disconnected') { rState('wait', 'Signal weak…', 'Hold on, it may recover on its own.'); scheduleRetry(5000); }
+        else if (s === 'failed') { rState('wait', 'Reconnecting…', 'Lost the connection. Trying again.'); scheduleRetry(500); }
+      });
+    });
+    rPeer.on('error', (err) => {
+      if (err.type === 'peer-unavailable') { rState('wait', 'Waiting for your computer…', 'On the computer, open the link and click Start sharing audio.'); scheduleRetry(3000); }
+      else if (err.type === 'network' || err.type === 'server-error' || err.type === 'socket-error' || err.type === 'disconnected') { rState('wait', 'No internet…', 'Retrying when you are back in range.'); scheduleRetry(3000); }
+      else { scheduleRetry(4000); }
+    });
+    rPeer.on('disconnected', () => { setTimeout(() => { if (rPeer && !rPeer.destroyed) { try { rPeer.reconnect(); } catch (e) {} } }, 1500); });
+  }
+
+  function setMediaSession() {
+    if (!('mediaSession' in navigator)) return;
+    try {
+      navigator.mediaSession.metadata = new MediaMetadata({ title: 'Computer audio', artist: 'Audio Relay' });
+      navigator.mediaSession.setActionHandler('play', () => player.play());
+      navigator.mediaSession.setActionHandler('pause', () => player.pause());
+    } catch (e) {}
+  }
+
+  async function requestWake() {
+    if (!$('wake').checked || !('wakeLock' in navigator) || document.visibilityState !== 'visible') return;
+    try { wakeLock = await navigator.wakeLock.request('screen'); } catch (e) {}
+  }
+  $('wake').onchange = () => { if ($('wake').checked) requestWake(); else if (wakeLock) { wakeLock.release(); wakeLock = null; } };
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible' && listening) {
+      requestWake();
+      if (player.paused && player.srcObject) player.play().catch(() => {});
+      if (!isPlaying()) connectToSender();
+    }
+  });
+
+  // Short silent WAV, played inside the tap so iOS lets this element make sound later.
+  function silentWavUrl() {
+    const sr = 8000, n = 800, b = new ArrayBuffer(44 + n * 2), v = new DataView(b);
+    const w = (o, s) => { for (let i = 0; i < s.length; i++) v.setUint8(o + i, s.charCodeAt(i)); };
+    w(0, 'RIFF'); v.setUint32(4, 36 + n * 2, true); w(8, 'WAVE'); w(12, 'fmt ');
+    v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+    v.setUint32(24, sr, true); v.setUint32(28, sr * 2, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true);
+    w(36, 'data'); v.setUint32(40, n * 2, true);
+    return URL.createObjectURL(new Blob([b], { type: 'audio/wav' }));
+  }
+
+  $('tapPlay').onclick = () => {
+    player.play().then(() => { $('tapPlay').classList.add('hidden'); rState('ok', 'Playing', 'Audio is coming from your computer.'); }).catch(() => {});
+  };
+
+  $('listenBtn').onclick = () => {
+    listening = true;
+    $('listenBtn').classList.add('hidden');
+    // Unlock audio playback inside the tap gesture (iOS).
+    player.muted = false;
+    if (!player.srcObject) { player.src = silentWavUrl(); player.loop = true; }
+    player.play().catch(() => {});
+    rState('wait', 'Connecting…', '');
+    requestWake();
+    makeReceiverPeer();
+  };
+
+  // ---- Pocket mode ----
+  let holdTimer = 0;
+  $('pocketBtn').onclick = () => $('pocket').classList.remove('hidden');
+  const pocket = $('pocket');
+  const startHold = (e) => { e.preventDefault(); holdTimer = setTimeout(() => pocket.classList.add('hidden'), 2000); };
+  const endHold = () => clearTimeout(holdTimer);
+  pocket.addEventListener('touchstart', startHold, { passive: false });
+  pocket.addEventListener('touchend', endHold);
+  pocket.addEventListener('touchcancel', endHold);
+  pocket.addEventListener('mousedown', startHold);
+  pocket.addEventListener('mouseup', endHold);
+
+  // ---- Initial role ----
+  const role = params.get('role');
+  const isPhone = /iphone|ipad|android|mobile/i.test(navigator.userAgent);
+  if (role === 'send' || role === 'listen') show(role);
+  else if (!params.get('room')) show(null);
+  else show(isPhone ? 'listen' : 'send');
+})();
+</script>
+</body>
+</html>
