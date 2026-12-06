@@ -17,7 +17,11 @@ function dropPort53(servers) {
 
 module.exports = async (req, res) => {
   res.setHeader('Cache-Control', 'no-store');
-  const { CF_TURN_KEY_ID, CF_TURN_KEY_TOKEN, METERED_API_KEY, METERED_DOMAIN } = process.env;
+  const env = (k) => (process.env[k] || '').trim(); // values pasted via CLI can carry a trailing newline
+  const CF_TURN_KEY_ID = env('CF_TURN_KEY_ID');
+  const CF_TURN_KEY_TOKEN = env('CF_TURN_KEY_TOKEN');
+  const METERED_API_KEY = env('METERED_API_KEY');
+  const METERED_DOMAIN = env('METERED_DOMAIN');
 
   try {
     if (CF_TURN_KEY_ID && CF_TURN_KEY_TOKEN) {
