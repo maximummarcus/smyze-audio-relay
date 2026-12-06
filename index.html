@@ -97,7 +97,7 @@
     </div>
   </section>
 
-  <p class="room">Room: <code id="roomCode"></code> · <a href="#" id="switchRole" style="color:var(--dim)">switch role</a></p>
+  <p class="room"><a href="#" id="switchRole" style="color:var(--dim)">switch role</a></p>
 </main>
 
 <div id="pocket" class="hidden">Hold anywhere for 2 seconds to exit</div>
@@ -110,27 +110,42 @@
   const $ = (id) => document.getElementById(id);
   const params = new URLSearchParams(location.search);
 
-  // ---- Room: shared code that pairs the two devices ----
-  let room = (params.get('room') || '').toLowerCase().replace(/[^a-z0-9-]/g, '');
-  if (!room) {
-    try { room = localStorage.getItem('relay-room') || ''; } catch (e) {}
-    if (!room) room = Math.random().toString(36).slice(2, 8);
-  }
-  try { localStorage.setItem('relay-room', room); } catch (e) {}
-  const SENDER_ID = 'smyze-relay-' + room + '-tx';
-  $('roomCode').textContent = room;
+  // ---- One fixed room: the computer always registers under this ID ----
+  const SENDER_ID = 'smyze-relay-mk7q4k-tx';
 
   function setUrl(role) {
-    const u = new URL(location.href);
-    u.searchParams.set('room', room);
-    if (role) u.searchParams.set('role', role); else u.searchParams.delete('role');
+    const u = new URL(location.origin + location.pathname);
+    if (role) u.searchParams.set('role', role);
     history.replaceState(null, '', u);
   }
   function listenLink() {
-    const u = new URL(location.origin + location.pathname);
-    u.searchParams.set('room', room);
-    u.searchParams.set('role', 'listen');
-    return u.toString();
+    return location.origin + location.pathname + '?role=listen';
+  }
+
+  // ---- ICE servers (STUN + TURN relay) from /api/ice, refreshed every 6h ----
+  const FALLBACK_ICE = [{ urls: ['stun:stun.cloudflare.com:3478', 'stun:stun.l.google.com:19302'] }];
+  let iceCache = null, iceFetchedAt = 0;
+  async function getIce() {
+    if (iceCache && Date.now() - iceFetchedAt < 6 * 3600 * 1000) return iceCache;
+    try {
+      const r = await fetch('/api/ice', { cache: 'no-store' });
+      const j = r.ok ? await r.json() : null;
+      if (j && Array.isArray(j.iceServers) && j.iceServers.length) { iceCache = j; iceFetchedAt = Date.now(); return j; }
+    } catch (e) {}
+    return { iceServers: FALLBACK_ICE, relay: false };
+  }
+
+  // Which path a live connection is using: 'direct' or 'relay'.
+  async function connectionPath(pc) {
+    try {
+      const stats = await pc.getStats();
+      let pair = null;
+      stats.forEach(s => { if (s.type === 'transport' && s.selectedCandidatePairId) pair = stats.get(s.selectedCandidatePairId); });
+      if (!pair) stats.forEach(s => { if (s.type === 'candidate-pair' && s.state === 'succeeded' && (s.nominated || s.selected)) pair = pair || s; });
+      if (!pair) return '';
+      const local = stats.get(pair.localCandidateId), remote = stats.get(pair.remoteCandidateId);
+      return (local && local.candidateType === 'relay') || (remote && remote.candidateType === 'relay') ? 'relay' : 'direct';
+    } catch (e) { return ''; }
   }
 
   // ---- Opus: stereo + higher bitrate (default is mono ~32kbps) ----
@@ -139,9 +154,10 @@
     if (!m) return sdp;
     const pt = m[1];
     const re = new RegExp('a=fmtp:' + pt + ' ([^\\r\\n]*)');
-    const extra = ['stereo=1', 'sprop-stereo=1', 'maxaveragebitrate=128000'];
+    // 64 kbps stereo with forward error correction: survives cellular packet loss.
+    const extra = ['stereo=1', 'sprop-stereo=1', 'maxaveragebitrate=64000', 'useinbandfec=1'];
     if (re.test(sdp)) return sdp.replace(re, (line, p) => {
-      const parts = p.split(';').map(s => s.trim()).filter(s => s && !/^(stereo|sprop-stereo|maxaveragebitrate)=/.test(s));
+      const parts = p.split(';').map(s => s.trim()).filter(s => s && !/^(stereo|sprop-stereo|maxaveragebitrate|useinbandfec)=/.test(s));
       return 'a=fmtp:' + pt + ' ' + parts.concat(extra).join(';');
     });
     return sdp.replace(m[0], m[0] + '\r\na=fmtp:' + pt + ' ' + extra.join(';'));
@@ -156,7 +172,7 @@
   }
   $('pickSend').onclick = () => show('send');
   $('pickListen').onclick = () => show('listen');
-  $('switchRole').onclick = (e) => { e.preventDefault(); location.href = location.pathname + '?room=' + room; };
+  $('switchRole').onclick = (e) => { e.preventDefault(); location.href = location.pathname + '?role=pick'; };
 
   // =================== SENDER ===================
   let sPeer = null, capture = null, audioStream = null, calls = new Map(), meterRAF = 0, senderInit = false;
@@ -202,19 +218,28 @@
     refreshSenderStatus();
   }
 
-  function startPeer() {
+  let reclaimTries = 0;
+  async function startPeer() {
+    const ice = await getIce();
     return new Promise((resolve) => {
       if (sPeer && !sPeer.destroyed) return resolve();
-      sPeer = new Peer(SENDER_ID, { debug: 1 });
-      sPeer.on('open', () => resolve());
+      sPeer = new Peer(SENDER_ID, { debug: 1, config: { iceServers: ice.iceServers } });
+      sPeer.on('open', () => { reclaimTries = 0; resolve(); });
       sPeer.on('connection', (conn) => {
         conn.on('open', () => callListener(conn.peer));
       });
       sPeer.on('disconnected', () => { setTimeout(() => { if (sPeer && !sPeer.destroyed) sPeer.reconnect(); }, 1500); });
       sPeer.on('error', (err) => {
         if (err.type === 'unavailable-id') {
-          sState('bad', 'Room busy', 'This room is already sending from another tab or device. Close it, wait ~30s, and try again.');
-          stopSharing(true);
+          // The ID is still held (old tab, or a refresh a moment ago). Keep trying for ~45s.
+          try { sPeer.destroy(); } catch (e) {} sPeer = null;
+          if (audioStream && reclaimTries++ < 15) {
+            sState('wait', 'Taking over the room…', 'Another tab was just sending. Close it if it is still open.');
+            setTimeout(() => { if (audioStream) startPeer().then(refreshSenderStatus); }, 3000);
+          } else {
+            sState('bad', 'Room busy', 'Another tab or computer is still sending. Close it, then click Start again.');
+            stopSharing(true);
+          }
         } else if (err.type === 'network' || err.type === 'server-error' || err.type === 'socket-error') {
           sState('wait', 'Reconnecting…', 'Lost the connection to the pairing server, retrying.');
         }
@@ -319,9 +344,23 @@
     return !!(pc && (pc.iceConnectionState === 'connected' || pc.iceConnectionState === 'completed'));
   }
 
-  function makeReceiverPeer() {
-    rPeer = new Peer({ debug: 1 });
-    rPeer.on('open', () => { rState('wait', 'Looking for your computer…', 'Make sure the computer is sharing in the same room.'); connectToSender(); });
+  function showPlaying(pc) {
+    rState('ok', 'Playing', 'Audio is coming from your computer.');
+    if (pc) setTimeout(async () => {
+      const path = await connectionPath(pc);
+      if (path && $('rStatus').textContent === 'Playing') $('rDetail').textContent = path === 'relay' ? 'Connected through the relay (works on any network).' : 'Connected directly.';
+    }, 1500);
+  }
+
+  let creatingPeer = false;
+  async function makeReceiverPeer() {
+    if (creatingPeer) return;
+    creatingPeer = true;
+    let ice;
+    try { ice = await getIce(); } finally { creatingPeer = false; }
+    if (!listening || (rPeer && !rPeer.destroyed)) return;
+    rPeer = new Peer({ debug: 1, config: { iceServers: ice.iceServers } });
+    rPeer.on('open', () => { rState('wait', 'Looking for your computer…', 'Make sure the computer is sharing.'); connectToSender(); });
     rPeer.on('call', (call) => {
       if (rCall && rCall !== call) { try { rCall.close(); } catch (e) {} }
       rCall = call;
@@ -331,7 +370,9 @@
         player.removeAttribute('src');
         player.loop = false;
         player.srcObject = stream;
-        rState('ok', 'Playing', 'Audio is coming from your computer.');
+        // Bigger jitter buffer = fewer dropouts on cellular (latency doesn't matter here).
+        try { call.peerConnection.getReceivers().forEach(r => { try { r.jitterBufferTarget = 400; } catch (e) {} }); } catch (e) {}
+        showPlaying(call.peerConnection);
         player.play().then(() => $('tapPlay').classList.add('hidden')).catch(() => {
           $('tapPlay').classList.remove('hidden');
           rState('wait', 'Tap Play to hear it', 'Your phone needs one more tap to allow sound.');
@@ -342,8 +383,8 @@
       const pc = call.peerConnection;
       if (pc) pc.addEventListener('iceconnectionstatechange', () => {
         const s = pc.iceConnectionState;
-        if (s === 'connected' || s === 'completed') { clearTimeout(retryTimer); rState('ok', 'Playing', 'Audio is coming from your computer.'); }
-        else if (s === 'disconnected') { rState('wait', 'Signal weak…', 'Hold on, it may recover on its own.'); scheduleRetry(5000); }
+        if (s === 'connected' || s === 'completed') { clearTimeout(retryTimer); showPlaying(pc); }
+        else if (s === 'disconnected') { rState('wait', 'Signal weak…', 'Hold on, it usually recovers on its own.'); scheduleRetry(15000); }
         else if (s === 'failed') { rState('wait', 'Reconnecting…', 'Lost the connection. Trying again.'); scheduleRetry(500); }
       });
     });
@@ -420,7 +461,7 @@
   const role = params.get('role');
   const isPhone = /iphone|ipad|android|mobile/i.test(navigator.userAgent);
   if (role === 'send' || role === 'listen') show(role);
-  else if (!params.get('room')) show(null);
+  else if (role === 'pick') show(null);
   else show(isPhone ? 'listen' : 'send');
 })();
 </script>
